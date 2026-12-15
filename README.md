@@ -1,113 +1,124 @@
-# Prizrak (Призрак) · v1.10.0
+# Prizrak Server
 
-Децентрализованный E2E-мессенджер для свободного общения. Федерация как в
-Matrix, сквозное шифрование на базе OpenPGP + Double Ratchet, и stealth-транспорт
-для звонков, невидимый для DPI/ТСПУ.
+> The self-hosted **server** for the **Prizrak** end-to-end encrypted messenger. This repository is the server, not the app.
 
-История изменений — в [`CHANGELOG.md`](CHANGELOG.md).
+**Website:** https://prizrak.im · **Get the messenger app:** https://prizrak.im/download.html · **Server page:** https://prizrak.im/server.html
 
-Это **рабочий прототип + архитектурный проект**. Полная концепция —
-в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Прототип уже демонстрирует все
-три опорных механизма на живом коде.
+> **Just want to chat?** You don't need this. Download the Prizrak messenger app (Windows, macOS, Linux, Android) at **https://prizrak.im/download.html** and sign up on a public server.
+>
+> **Want to run your own server?** That's what this repository is for — read on.
 
-## Что умеет (v1.4.0)
+**Prizrak** is a decentralized, end-to-end encrypted messenger (with voice/video calls and a built-in VPN). **Prizrak Server** is its server half: run it on your own domain and your users become part of a federation of independent servers — no central authority, your users and your infrastructure. The server only ever handles sealed envelopes, so message content is out of reach even for you as the operator.
 
-- **Федерация.** Каждый поднимает свой сервер на своём домене, серверы общаются
-  между собой. Идентификаторы `user:domain` (двоеточие, как в Matrix — без «@»).
-- **Регистрация без телефона.** Логин `user:domain` + пароль. Админ может открыть
-  или закрыть регистрацию (или включить режим по инвайт-коду).
-- **Личные чаты, группы и каналы.** E2E: сервер видит только запечатанные
-  конверты. OpenPGP — корень доверия и подпись ключей; Double Ratchet — forward
-  secrecy; каналы/группы — fan-out по участникам (апгрейд на MLS в планах).
-- **Аудио- и видеозвонки без STUN.** Оба собеседника подключаются исходящими к
-  stealth-relay — обход NAT без STUN/ICE, для DPI это обычный HTTPS; медиа E2E.
-- **Вложения и голосовые.** Файлы и голос шифруются на клиенте; сервер хранит
-  только зашифрованный блоб, ключ едет по E2E-каналу.
-- **Валюта 👻.** Кошелёк, переводы, покупка-заглушка, грант админом (аналог звёзд).
-- **Пуш-уведомления.** WebSocket real-time + нативные уведомления ОС.
-- **Запоминание входа.** Токен, личность и сессии хранятся на устройстве
-  (safeStorage) — авто-вход без пароля после перезапуска.
-- **История с ретеншном.** Сервер хранит зашифрованную историю; админ задаёт
-  срок (вечно…1 день), пользовательский срок комнаты клампится к админскому.
-  Несколько путей хранения + общий лимит размера.
-- **Низколатентные звонки** — SRTP/Opus (20мс-пакеты + jitter) внутри
-  stealth-туннеля.
-- **Десктоп-клиент (Electron)** для macOS и Windows с иконкой-призраком 👻.
-- **Stealth-транспорт**: «настоящий HTTPS» (принцип VLESS+Reality), без
-  STUN/DTLS-сигнатур, с probe-resistance.
+## Features
 
-## Структура
+- **Federation out of the box** — your users talk to users of any other Prizrak server right away; discovery via `/.well-known`, like email. Identifiers are `user:domain`.
+- **Zero knowledge of messages** — the server stores and forwards only encrypted envelopes (OpenPGP root of trust + Double Ratchet).
+- **Call relay** — a built-in relay and rendezvous for voice and video, NAT traversal without STUN, wrapped in the stealth transport; media is end-to-end encrypted.
+- **Stealth transport** — looks like ordinary HTTPS (VLESS + Reality style), probe-resistant, so it keeps working under DPI.
+- **Resilient delivery** — if the direct path between servers is blocked, delivery routes through hidden nodes; node and server lists propagate through the network, no static configs.
+- **Self-updating** — verifies a signed update manifest (Ed25519) and SHA-256, then updates in place without touching your data or config.
 
-```
-packages/
-  crypto/     # OpenPGP-идентичность + X3DH + Double Ratchet + шифрование блобов
-  server/     # homeserver: федерация, аккаунты, комнаты, 👻-кошелёк, медиа, WS
-  client/     # клиент-библиотека: auth, чаты, комнаты, вложения, 👻, звонки
-  transport/  # stealth-транспорт против DPI + модель DPI-анализатора
-  relay/      # stealth-relay для медиа звонков (без STUN)
-  desktop/    # Electron-клиент (иконка 👻) для macOS и Windows
-deploy/       # prizrak-deploy.sh (регистрация, admin, relay) + Caddyfile
-demo/         # тесты и демонстрации
-docs/ARCHITECTURE.md · docker-compose.yml
-```
+## Install on Proxmox VE (one line)
 
-## Быстрый старт
+On a **Proxmox VE 8+** host shell, as root:
 
 ```bash
-npm install
-npm test                 # крипто + группы/каналы + федерация + desktop-lib
-
-# Отдельные демо:
-node demo/crypto-test.js   # X3DH, Double Ratchet, out-of-order, анти-MITM
-npm run demo:groups        # регистрация, группы, каналы, E2E
-npm run demo               # федерация двух серверов
-npm run demo:transport     # обход DPI: STUN палится, stealth проходит как HTTPS
+bash -c "$(curl -fsSL https://prizrak.im/proxmox/prizrak-server.sh)"
 ```
 
-### Развернуть сервер (админ)
+This creates a Debian 13 LXC with the server, **Caddy** (automatic HTTPS via Let's Encrypt) and an admin account. A friendly dialog asks for the container resources, your domain and the admin account. Defaults: 2 vCPU / 2 GB RAM / 10 GB disk, Debian 13, unprivileged.
+
+Requirements: a **domain** with an A record pointing to the host, and ports **80/443** reachable from the internet (Caddy issues the TLS certificate automatically). See [`proxmox/`](proxmox/).
+
+## Manual install (Debian / Ubuntu)
+
+Requires **Node.js 22+** (the server uses the built-in `node:sqlite`, available in Node ≥ 22.5).
 
 ```bash
-./deploy/prizrak-deploy.sh init --domain chat.example.org --admin root --registration on
-./deploy/prizrak-deploy.sh create-admin --password 'ВашПароль'   # админ + резерв имени
-./deploy/prizrak-deploy.sh start                                 # держать окно открытым
-./deploy/prizrak-deploy.sh ping                                  # проверить, что живой
-# закрыть/открыть регистрацию:
-./deploy/prizrak-deploy.sh disable-registration
+# 1. unpack a server release and install dependencies
+npm install --omit=dev
+
+# 2. create the config and an admin (behind a reverse proxy, pin one port)
+export PRIZRAK_CONFIG=/opt/prizrak/prizrak.config.json
+./deploy/prizrak-deploy.sh init \
+  --domain your.domain --admin admin --registration on \
+  --relay-url wss://your.domain/_prizrak/relay \
+  --store /opt/prizrak/data/store.json --storage-path /opt/prizrak/storage
+./deploy/prizrak-deploy.sh create-admin --name admin --password 'YOUR_STRONG_PASSWORD'
+
+# 3. run (put Caddy or nginx in front for TLS)
+node packages/server/src/server.js
 ```
 
-Подробности — в [`deploy/README.md`](deploy/README.md).
+Health check: `curl https://your.domain/health`. A full Debian + Caddy guide is in [`docs/`](docs/).
 
-### Десктоп-клиент
+## Links
+
+- **Website** — https://prizrak.im
+- **Get the messenger app** (Windows / macOS / Linux / Android) — https://prizrak.im/download.html
+- **Changelog** — [`CHANGELOG.md`](CHANGELOG.md)
+- **License** — [`LICENSE`](LICENSE)
+
+---
+
+# Prizrak Server (на русском)
+
+> Самостоятельно разворачиваемый **сервер** для E2E-мессенджера **Prizrak**. Это репозиторий сервера, а не приложения.
+
+**Сайт:** https://prizrak.im · **Скачать приложение-мессенджер:** https://prizrak.im/download.html · **Страница сервера:** https://prizrak.im/server.html
+
+> **Просто хотите общаться?** Этот репозиторий вам не нужен. Скачайте приложение Prizrak (Windows, macOS, Linux, Android) на **https://prizrak.im/download.html** и зарегистрируйтесь на публичном сервере.
+>
+> **Хотите поднять свой сервер?** Для этого и нужен этот репозиторий — читайте дальше.
+
+**Prizrak** — децентрализованный мессенджер с end-to-end шифрованием (плюс аудио/видео-звонки и встроенный VPN). **Prizrak Server** — его серверная часть: поднимите его на своём домене, и ваши пользователи становятся частью федерации независимых серверов — нет единого центра, ваши пользователи и ваша инфраструктура. Сервер работает только с запечатанными конвертами, поэтому содержимое сообщений недоступно даже вам как оператору.
+
+## Возможности
+
+- **Федерация из коробки** — ваши пользователи сразу общаются с пользователями любого другого сервера Prizrak; обнаружение через `/.well-known`, как у почты. Идентификаторы — `user:domain`.
+- **Нулевое знание о сообщениях** — сервер хранит и пересылает только зашифрованные конверты (OpenPGP как корень доверия + Double Ratchet).
+- **Релей звонков** — встроенный релей и rendezvous для аудио/видео, обход NAT без STUN, завёрнутый в stealth-транспорт; медиа шифруется end-to-end.
+- **Stealth-транспорт** — выглядит как обычный HTTPS (принцип VLESS + Reality), устойчив к пробам, поэтому работает под DPI/ТСПУ.
+- **Устойчивая доставка** — если прямой путь между серверами перекрыт, доставка идёт через узлы-тайники; списки узлов и серверов расходятся по сети без статических конфигов.
+- **Самообновление** — проверяет подписанный манифест (Ed25519) и SHA-256, затем обновляется на месте, не трогая ваши данные и конфиг.
+
+## Установка на Proxmox VE (одной строкой)
+
+В шелле хоста **Proxmox VE 8+** под root:
 
 ```bash
-cd packages/desktop && npm install
-npm start            # запуск в dev
-npm run dist:mac     # установщик .dmg (на macOS)
-npm run dist:win     # установщик .exe (на Windows)
+bash -c "$(curl -fsSL https://prizrak.im/proxmox/prizrak-server.sh)"
 ```
 
-Подробности — в [`packages/desktop/README.md`](packages/desktop/README.md).
+Создаёт LXC-контейнер на Debian 13 с сервером, **Caddy** (автоматический HTTPS через Let's Encrypt) и учёткой администратора. Дружелюбный мастер спросит ресурсы контейнера, ваш домен и администратора. По умолчанию: 2 vCPU / 2 ГБ RAM / 10 ГБ диск, Debian 13, unprivileged.
 
-## Сборка релиза
+Нужны: **домен** с A-записью на хост и открытые порты **80/443** из интернета (сертификат TLS Caddy выпустит сам). См. [`proxmox/`](proxmox/).
 
-Версия хранится в `VERSION`. Собрать версионированный архив:
+## Ручная установка (Debian / Ubuntu)
+
+Нужен **Node.js 22+** (сервер использует встроенный `node:sqlite`, он есть в Node ≥ 22.5).
 
 ```bash
-bash scripts/release.sh      # → releases/prizrak-<version>.zip
+# 1. распакуйте серверный релиз и поставьте зависимости
+npm install --omit=dev
+
+# 2. создайте конфиг и администратора (за реверс-прокси — пин одного порта)
+export PRIZRAK_CONFIG=/opt/prizrak/prizrak.config.json
+./deploy/prizrak-deploy.sh init \
+  --domain your.domain --admin admin --registration on \
+  --relay-url wss://your.domain/_prizrak/relay \
+  --store /opt/prizrak/data/store.json --storage-path /opt/prizrak/storage
+./deploy/prizrak-deploy.sh create-admin --name admin --password 'ВАШ_СИЛЬНЫЙ_ПАРОЛЬ'
+
+# 3. запуск (поставьте Caddy или nginx впереди для TLS)
+node packages/server/src/server.js
 ```
 
-Каждое заметное изменение поднимает версию (semver) и собирается в новый архив
-в `releases/`. Актуальный релиз: **1.10.0**.
+Проверка: `curl https://your.domain/health`. Полный гайд по Debian + Caddy — в [`docs/`](docs/).
 
-## Статус и честные оговорки
+## Ссылки
 
-Прототип — доказательство концепции, **не продакшен**. Криптореализации
-учебные и требуют независимого аудита; stealth-транспорт показывает принцип, но
-настоящая стойкость требует полноценного Reality/XTLS-Vision и QUIC/MASQUE.
-Путь к проду расписан в `docs/ARCHITECTURE.md` (разделы 3–8). Обход блокировок
-регулируется законом по-разному в разных странах — ответственность на
-пользователе.
-
-## Лицензия
-
-Задумано как opensource для приватности и свободы общения.
+- **Сайт** — https://prizrak.im
+- **История изменений** — [`CHANGELOG.md`](CHANGELOG.md)
+- **Лицензия** — [`LICENSE`](LICENSE)
