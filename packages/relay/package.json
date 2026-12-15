@@ -1,0 +1,14 @@
+{
+  "name": "@prizrak/relay",
+  "version": "2.1.0",
+  "type": "module",
+  "main": "src/relay.js",
+  "description": "Prizrak media relay — stealth-ретранслятор медиа для звонков; UDP-нода (rendezvous + udp-relay) с саморегистрацией и автообновлением",
+  "bin": {
+    "prizrak-udp-relay": "bin/udp-vps.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1"
+  }
+}

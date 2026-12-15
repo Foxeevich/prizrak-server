@@ -1,0 +1,107 @@
+ru.prizrak.im, ru.prizrak.im:8443, ru.prizrak.im:2053 {
+    encode zstd gzip
+
+    # ── API homeserver'а: клиент-сервер, федерация, WS, relay звонков, discovery,
+    #    /oauth/* и openid-configuration — «Войти через Призрак» (на не-провайдере безвредны: 404) ──
+    @api path /_prizrak/* /.well-known/prizrak/* /health /oauth/* /.well-known/openid-configuration
+    handle @api {
+        reverse_proxy 127.0.0.1:8801
+    }
+
+    # ── Канал обновлений: пакеты, манифесты (api/), модели (models/).
+    #    Отдаём КАК ЕСТЬ: нет файла → честный 404, а не страница сайта с кодом 200.
+    handle /update/* {
+        root * /opt/prizrak-web
+        header /update/api/* Cache-Control "no-store"
+        file_server
+    }
+
+    handle /download/* {
+        root * /opt/prizrak-web
+        file_server
+    }
+
+    # ── Всё остальное — статический сайт (как у prizrak.im) ──
+    handle {
+        root * /opt/prizrak-web
+        try_files {path} {path}/ /index.html
+        file_server
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000;"
+        X-Content-Type-Options nosniff
+        X-Frame-Options SAMEORIGIN
+        Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; upgrade-insecure-requests"
+    }
+}
+
+# ── Банк Призраков для клиентов из РФ (26.09.2026). prizrak.paymoney.online стоит в OVH и из России
+#    заблокирован; этот сервер до него достаёт. Идём НАПРЯМУЮ на машину банка (5.135.14.91), минуя
+#    Cloudflare. Банк доверяет X-Forwarded-For / X-Forwarded-Host только с IP этого сервера. ──
+bank.ru.prizrak.im {
+    encode zstd gzip
+    reverse_proxy https://5.135.14.91 {
+        header_up Host prizrak.paymoney.online
+        header_up X-Forwarded-Host {host}
+        transport http {
+            tls_server_name prizrak.paymoney.online
+        }
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000;"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}
+
+# ── Биллинг WHMCS (webcluster.org, 81.163.253.128) для клиентов из РФ (04.10.2026): оплата призраков
+#    рублями (/prizrak-id/pay.php → Freekassa → /prizrak-id/paid.php), вход через Призрак, клиентская зона.
+#    Весь сайт целиком, напрямую на машину биллинга. Биллинг верит X-Forwarded-For / X-Forwarded-Host
+#    только с IP этого сервера (prizrak-id/config.php: proxy_ips) и строит ссылки возврата на ru.webcluster.org. ──
+ru.webcluster.org {
+    encode zstd gzip
+    reverse_proxy https://81.163.253.128 {
+        header_up Host webcluster.org
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-Proto https
+        header_up X-Real-IP {remote_host}
+        transport http {
+            tls_server_name webcluster.org
+        }
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000;"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}
+
+# ── Страница подтверждения «Войти через Призрак» для клиентов из РФ (04.10.2026): провайдер — prizrak.im
+#    (51.38.221.153, напрямую, минуя Cloudflare). Только /oauth/* и discovery, остальное — 404.
+#    Биллинг открывает её в браузере человека (prizrak-id/config.php: oauth.authorize_hosts),
+#    а токен и userinfo спрашивает у prizrak.im сам, сервер-к-серверу. ──
+oauth.ru.prizrak.im {
+    encode zstd gzip
+    @oauth path /oauth/* /.well-known/openid-configuration
+    handle @oauth {
+        reverse_proxy https://51.38.221.153 {
+            header_up Host prizrak.im
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Proto https
+            transport http {
+                tls_server_name prizrak.im
+            }
+        }
+    }
+    handle {
+        respond "Not found" 404
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000;"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}

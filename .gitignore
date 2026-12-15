@@ -1,0 +1,23 @@
+node_modules/
+data/
+*.log
+packages/transport/certs/*.pem
+
+# Приватный ключ подписи обновлений — НИКОГДА не коммитить и не публиковать
+update-maintainer.key
+
+# Секреты сайта/банка и конфиг homeserver'а — НИКОГДА не коммитить (api_secret, пароли, токены)
+prizrak-bank/config.php
+prizrak-bank/config.fox
+prizrak.config.json
+node_modules/
+*.log
+.DS_Store
+# never publish secrets:
+packages/transport/certs/
+*.pem
+*.key
+.env
+*.config.json
+data/
+storage/

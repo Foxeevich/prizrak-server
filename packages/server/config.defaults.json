@@ -1,0 +1,6 @@
+{
+  "_comment": "Новые параметры конфига: при самообновлении (autoupdate) сервер ДОБАВЛЯЕТ в живой prizrak.config.json только те ключи, которых там ещё нет. Существующие значения не трогаются.",
+  "autoupdate": true,
+  "updateFeeds": ["https://download.prizrak.im/update/api/manifest-server-headless.json", "https://prizrak.im/update/api/manifest-server-headless.json", "https://ru.prizrak.im/update/api/manifest-server-headless.json"],
+  "updateRestartWaitMaxMin": 360
+}

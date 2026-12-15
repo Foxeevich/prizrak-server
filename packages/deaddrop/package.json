@@ -1,0 +1,20 @@
+{
+  "name": "@prizrak/deaddrop",
+  "version": "2.1.23",
+  "type": "module",
+  "description": "Prizrak — узел-тайник (store-and-forward dead-drop relay). Zero-knowledge промежуточное хранилище для доставки конвертов между homeserver'ами, когда прямой путь перерезан ТСПУ.",
+  "main": "src/node.js",
+  "bin": {
+    "prizrak-deaddrop": "src/node.js"
+  },
+  "scripts": {
+    "start": "node src/node.js",
+    "test": "node test/smoke.mjs && node test/registry.mjs && node test/healing.mjs && node test/antienum-6c.mjs && node test/stealth-6d.mjs && node test/hardening-6.mjs && node test/claim-7.mjs && node test/drive.mjs && node test/drive-http.mjs && node test/drive-local.mjs && node test/drive-fleet.mjs && node test/drive-dupes.mjs && node test/drive-heal-parallel.mjs && node test/drive-geo.mjs && node test/ghostdrive-e2e.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1",
+    "@noble/ciphers": "^1.2.1",
+    "ws": "^8.17.0"
+  }
+}
