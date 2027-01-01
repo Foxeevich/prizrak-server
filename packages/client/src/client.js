@@ -2535,11 +2535,19 @@ export class PrizrakClient {
   // 2.1.93 (Fox): UnifiedPush (без Google/FCM). Хост (нативный Android) получает endpoint от выбранного
   // дистрибьютора и регистрирует его на домашнем сервере. endpoint='' (или null) — отписка. Контент в push
   // НЕ уходит — только сигнал «wake», по которому спящий клиент сам идёт за историей (см. wakeFetch на хосте).
-  async registerPush(endpoint) {
+  async registerPush(opts) {
     if (!this.token) return { ok: false };
-    return this._post('/_prizrak/client/v1/push/register', { endpoint: endpoint || '', deviceId: this.deviceId || '' });
+    // Мульти-метод: строка = старый endpoint (ntfy); объект = {method, token, endpoint, gateway}.
+    const o = (opts && typeof opts === 'object') ? opts : { endpoint: opts || '' };
+    return this._post('/_prizrak/client/v1/push/register', {
+      deviceId: this.deviceId || '',
+      method: o.method || (o.endpoint ? 'ntfy' : 'fcm'),
+      endpoint: o.endpoint || '',
+      token: o.token || '',
+      gateway: o.gateway || '',
+    });
   }
-  async unregisterPush() { return this.registerPush(''); }
+  async unregisterPush() { return this._post('/_prizrak/client/v1/push/register', { deviceId: this.deviceId || '', method: 'fcm', endpoint: '', token: '' }); }
   /** 00G: перед переводом — кто из участников на старых версиях (ни одно устройство не читает общий ключ) и у кого часть устройств старые. */
   async gkReadiness(roomId) {
     const room = await this.getRoom(roomId);
@@ -3088,6 +3096,7 @@ export class PrizrakClient {
     if (m0.from) m.from = m0.from;
     if (m0.fwdFrom) m.fwdFrom = m0.fwdFrom;
     if (m0.kind && !m.kind) m.kind = m0.kind;
+    if (m0.del) m.del = m0.del; // 2.1.259: метка удаления хранится в бэкапе — контент не теряется
     return m;
   }
   static get FAV_TOMB_MS() { return 180 * 86400e3; }
@@ -3097,16 +3106,20 @@ export class PrizrakClient {
     const L = local || {}, R = remote || {};
     const deleted = {}; for (const src of [L.deleted, R.deleted]) for (const [id, at] of Object.entries(src || {})) if (id && Number(at) > cut) deleted[id] = Math.max(deleted[id] || 0, Number(at) || now);
     const deletedFolders = {}; for (const src of [L.deletedFolders, R.deletedFolders]) for (const [id, at] of Object.entries(src || {})) if (id && Number(at) > cut) deletedFolders[id] = Math.max(deletedFolders[id] || 0, Number(at) || now);
+    const _undel = new Set([...(L.undelete || []), ...(R.undelete || [])].filter(Boolean).map(String)); for (const _id of _undel) delete deleted[_id]; // 2.1.259: явное восстановление — снять тумбстон
     const byId = new Map();
-    const take = (m0) => { const m = PrizrakClient.favNorm(m0); if (!m) return; const t = deleted[m.id]; if (t && (m.ts || 0) <= t) return; if (t) delete deleted[m.id]; const cur = byId.get(m.id); if (!cur) { byId.set(m.id, m); return; }
+    const take = (m0) => { const m = PrizrakClient.favNorm(m0); if (!m) return; const t = deleted[m.id]; if (t && (m.ts || 0) > t) delete deleted[m.id]; const _del = (deleted[m.id] && (m.ts || 0) <= deleted[m.id]) ? deleted[m.id] : 0; if (_del) m.del = _del; else delete m.del; const cur = byId.get(m.id); if (!cur) { byId.set(m.id, m); return; }
       // конфликт: новее правка → она; иначе объединяем поля (drive-манифест не терять)
       const pick = (m.editedAt || 0) > (cur.editedAt || 0) ? { ...cur, ...m } : { ...m, ...cur };
       if (cur.att && m.att) { pick.att = { ...m.att, ...cur.att, ...(m.att.drive && !cur.att.drive ? { drive: m.att.drive } : {}) };
         if (m.att.favOwn && !cur.att.favOwn) { pick.att = { ...cur.att, ...m.att, ...(cur.att.drive && !m.att.drive ? { drive: cur.att.drive } : {}) }; delete pick.att._origin; delete pick.att.origin; } } // своя копия блоба (favOwn) важнее общей ссылки
       if (!pick.folderId && (m.folderId || cur.folderId)) pick.folderId = m.folderId || cur.folderId;
+      if (_del) pick.del = _del; else delete pick.del; // 2.1.259: удалённое остаётся в бэкапе помеченным
       byId.set(m.id, pick); };
     for (const m of (R.msgs || [])) take(m);
     for (const m of (L.msgs || [])) take(m);
+    const _undelF = (L.undeleteFolder != null ? String(L.undeleteFolder) : (R.undeleteFolder != null ? String(R.undeleteFolder) : '')); // 2.1.260: вернуть всю подпапку — снять её тумбстоны и в бэкапе
+    if (_undelF) { for (const m of byId.values()) { if (String(m.folderId || '') === _undelF) { delete deleted[m.id]; delete m.del; } } }
     const msgs = [...byId.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
     const fm = new Map(); for (const src of [R.favFolders, L.favFolders]) for (const f of (src || [])) { if (!f || !f.id || deletedFolders[f.id]) continue; const cur = fm.get(f.id); if (!cur || (f.updatedAt || 0) >= (cur.updatedAt || 0)) fm.set(f.id, { ...(cur || {}), ...f }); }
     const favFolders = [...fm.values()];
@@ -3567,7 +3580,7 @@ export class PrizrakClient {
     return d;
   }
 
-  async wallet() { return { balance: await this.bankBalance(), tx: [] }; }
+  async wallet() { try { const r = await this._bankFetch('/api/ghosts/balance?userId=' + encodeURIComponent(this.userId)); const d = await r.json(); return { balance: Number(d.balance) || 0, tx: [], gateways: (d && d.gateways) || null }; } catch { return { balance: 0, tx: [] }; } }
   /** Покупка: Банк создаёт платёж и возвращает payment_url (открыть в браузере).
    *  method: 'rub' — рублями через биллинг (ru.webcluster.org → Freekassa: СБП, карты РФ); 'card' / 'crypto' — PayMoney (как раньше). */
   async buyGhosts(amount, method = 'card', extra = {}) { await this._ensureBankRegistered(); return this._bankSigned('/api/ghosts/buy', { ghosts: Math.floor(Number(amount)), method: String(method || 'card'), ...(extra && typeof extra === 'object' ? extra : {}) }); }
@@ -3592,6 +3605,9 @@ export class PrizrakClient {
   async pzcWalletHistory(walletId) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/wallet/history', { walletId: String(walletId || '') }); }
   async pzcSendInternal({ fromWalletId, toUser, toWalletId, amount }) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/send/internal', { fromWalletId: String(fromWalletId || ''), toUser: String(toUser || ''), toWalletId: String(toWalletId || ''), amount: Math.floor(Number(amount)) }); }
   async pzcSendExternal({ fromWalletId, address, amount }) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/send/external', { fromWalletId: String(fromWalletId || ''), address: String(address || ''), amount: Math.floor(Number(amount)) }); }
+  async pzcNftMy() { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/nft/my', {}); }
+  async pzcNftMint({ name, desc, image } = {}) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/nft/mint', { name: String(name || ''), desc: String(desc || ''), image: String(image || '') }); }
+  async pzcNftGift({ assetId, toUser } = {}) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/nft/gift', { asset_id: String(assetId || ''), toUser: String(toUser || '') }); }
   async pzcResolve(username) { await this._ensureBankRegistered(); return this._bankSigned('/api/pzc/resolve', { username: String(username || '') }); }
   /** Подарить/перевести призраков (подписанный перевод в Банке). */
   async sendGhosts(to, amount) { await this._ensureBankRegistered(); const d = await this._bankSigned('/api/ghosts/transfer', { to, amount: Math.floor(Number(amount)) }); return { ok: true, balance: d.balance }; }

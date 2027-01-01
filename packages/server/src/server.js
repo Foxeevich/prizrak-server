@@ -25,6 +25,7 @@ import { createColdTier, COLD_DAYS, GROUP_HOURS, CACHE_HOURS } from './coldtier.
 import { createBackups } from './backup.js';
 import { StorageManager } from './storage.js';
 import { loadConfig } from './config.js';
+import { makeFcm } from './fcm.js'; // встроенная отправка FCM (без отдельного релей-процесса)
 import { parseUserId, hashPasswordAsync as hashPassword, verifyPasswordAsync as verifyPassword, newToken } from './accounts.js';
 import { createOAuth } from './oauth.js';
 import { pinMessage, makeRoom, canPost, addParticipant, roomFull, oldGroupMax, removeParticipant, publicView, canManage, canModerate, canEditAny, setRole, transferOwner, kick, ban, unban, setReadOnly, isBanned, isParticipant, setRoomReactions, setRoomSettings, memberCan, looksLikeRoomId, displayRoomName, mediaDriveDaysOf, setMemberTag, commentsOn, keepSet, keepMessage, unpinGone, isSecOff, setSecOff, secOffOf } from './rooms.js';
@@ -42,6 +43,7 @@ function readVersion() {
 
 export function createServer(overrides = {}) {
   const cfg = { ...loadConfig(), ...overrides };
+  const fcm = makeFcm(cfg.push && cfg.push.sa); // своя отправка FCM, если у ноды задан ключ Firebase
   // `admin` в overrides (так его передают тесты и старые обёртки) — это тоже админ: раньше геттер `admin` из конфига
   // перетирался строкой, а список `admins` оставался пустым, и первый админ не получал флаг.
   if (overrides.admin && !overrides.admins) cfg.admins = [...new Set([...(Array.isArray(cfg.admins) ? cfg.admins : []), String(overrides.admin)])];
@@ -507,9 +509,25 @@ if (econTimer && econTimer.unref) econTimer.unref();
         if (!k.startsWith(pref)) continue;
         const d = k.slice(pref.length);
         if (online.has(d)) continue;                       // онлайн по WS — и так получит
-        const ep = rec && rec.endpoint; if (!ep) continue;
-        if (now - (_pushLast.get(ep) || 0) < 4000) continue;  // не чаще раза в 4 с на endpoint
-        _pushLast.set(ep, now);
+        if (!rec) continue;
+        const _m = rec.method || 'ntfy';                   // старые записи без method = ntfy (обратная совместимость)
+        const _dst = rec.endpoint || rec.token; if (!_dst) continue;   // адресат (endpoint для ntfy, token для fcm/apns)
+        if (now - (_pushLast.get(_dst) || 0) < 4000) continue;  // не чаще раза в 4 с на адресата
+        _pushLast.set(_dst, now);
+        if (_m === 'fcm' || _m === 'apns') {
+          // Встроенная отправка: если у ноды есть свой ключ Firebase — шлём FCM САМИ, без релея.
+          if (_m === 'fcm' && fcm && fcm.ready) { if (!rec.token) continue; fcm.wake(rec.token).catch(() => {}); continue; }
+          // Иначе — контентлесс wake через push-gateway/релей (держит FCM/APNs-ключи). Своего контента НЕ шлём.
+          const _relay = rec.gateway || ((cfg && cfg.push && cfg.push.relay) || '');
+          if (!_relay || !rec.token) continue;
+          const _hdr = { 'content-type': 'application/json' };
+          const _rs = (cfg && cfg.push && cfg.push.relaySecret) || '';
+          if (_rs) _hdr.authorization = 'Bearer ' + _rs;    // аутентификация узла на релее
+          try { fetch(_relay, { method: 'POST', headers: _hdr, body: JSON.stringify({ method: _m, token: rec.token }), signal: AbortSignal.timeout(6000) }).catch(() => {}); } catch {}
+          continue;
+        }
+        // ntfy/UnifiedPush: пустой wake прямо на endpoint распространителя (co-located с home-сервером).
+        const ep = rec.endpoint; if (!ep) continue;
         try { fetch(ep, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'wake', signal: AbortSignal.timeout(6000) }).catch(() => {}); } catch {}
       }
     } catch {}
@@ -655,6 +673,12 @@ if (econTimer && econTimer.unref) econTimer.unref();
   // чтобы не опрашивать на каждой федеративной операции.
   const FED_PORTS = Array.isArray(cfg.ports) && cfg.ports.length ? [...new Set([443, ...cfg.ports])] : [443, 8801, 80, 993, 995, 587, 465, 143, 110, 25];
   const _fedCache = new Map(); // dom → { base, at }
+  // Circuit breaker федерации: мёртвый/недоступный узел НЕ должен блокировать запросы клиента (в федерации тысячи
+  // серверов, любой бывает то жив, то мёртв). Недоступный домен кладём в карантин и мгновенно пропускаем.
+  const _fedDown = new Map(); // dom → { until, fails }
+  const fedDownOpen = (dom) => { const d = _fedDown.get(dom); return !!(d && Date.now() < d.until); };
+  const fedNoteFail = (dom) => { const d = _fedDown.get(dom) || { fails: 0 }; d.fails++; d.until = Date.now() + Math.min(30000 * d.fails, 300000); _fedDown.set(dom, d); _fedCache.delete(dom); }; // 30с, 60с… до 5 мин
+  const fedNoteOk = (dom) => { if (_fedDown.has(dom)) _fedDown.delete(dom); };
   const _slowLast = new Map(); // `${roomId} ${userId}` → ts последней отправки (медленный режим)
   async function _probeFed(url) {
     try { const c = new AbortController(); const t = setTimeout(() => c.abort(), 3000); const r = await fetch(url + '/_prizrak/client/v1/config', { signal: c.signal }); clearTimeout(t); return r.ok; } catch { return false; }
@@ -678,11 +702,14 @@ if (econTimer && econTimer.unref) econTimer.unref();
   async function resolveBaseUrl(dom) {
     const fixed = cfg.resolver[dom]; if (fixed) return fixed;
     if (!(await fedHostOk(dom))) throw new Error('Недопустимый адрес сервера');
+    if (fedDownOpen(dom)) throw new Error('федеративный узел в карантине (недоступен)'); // circuit open — не ждём мёртвый узел
     if (/:\d+$/.test(dom)) return `https://${dom}`;
     const c = _fedCache.get(dom); if (c && Date.now() - c.at < 300000) return c.base;
     const urls = FED_PORTS.map((p) => `${p === 443 ? 'https' : 'http'}://${dom}:${p}`);
     const oks = await Promise.all(urls.map(async (u) => (await _probeFed(u)) ? u : null));
-    const base = oks.find(Boolean) || `https://${dom}`;
+    const base = oks.find(Boolean);
+    if (!base) { fedNoteFail(dom); throw new Error('федеративный узел не отвечает'); } // проба провалилась → карантин + быстрый отказ
+    fedNoteOk(dom);
     _fedCache.set(dom, { base, at: Date.now() });
     return base;
   }
@@ -2035,23 +2062,46 @@ if (econTimer && econTimer.unref) econTimer.unref();
       }
       // UnifiedPush: устройство регистрирует свой wake-endpoint (без Google/FCM). Контент в push НЕ уходит —
       // только сигнал «wake», по которому спящий клиент сам идёт за историей. endpoint даёт сам UnifiedPush-дистрибьютор.
+      // Центральный приёмник пустого пинга: ноды БЕЗ своего ключа Firebase шлют сюда {method, token},
+      // а нода-с-ключом (наш кластер) отправляет FCM. Контента нет — только wake. Общий rate-limit (_pushLast).
+      // Так владельцам чужих нод не нужны никакие ключи/настройки — всё на автомате.
+      if (req.method === 'POST' && P === '/_prizrak/federation/v1/push-wake') {
+        if (!fcm || !fcm.ready) return json(503, { error: 'на этой ноде нет ключа пушей' });
+        const b = await body();
+        const _m = b && b.method; const _t = b && typeof b.token === 'string' ? b.token.trim().slice(0, 512) : '';
+        if (_m !== 'fcm' || !_t) return json(400, { error: 'нужен method=fcm и token' });
+        const nowW = Date.now();
+        if (nowW - (_pushLast.get(_t) || 0) < 4000) return json(200, { ok: true, throttled: true });
+        _pushLast.set(_t, nowW);
+        fcm.wake(_t).catch(() => {});
+        return json(200, { ok: true });
+      }
       if (req.method === 'POST' && P === '/_prizrak/client/v1/push/register') {
         const me = auth(); if (!me) return json(401, { error: 'Нужен токен' });
         const b = await body();
         const deviceId = String(b?.deviceId || '').trim().slice(0, 128);
         if (!deviceId) return json(400, { error: 'Нужен deviceId' });
+        const method = ['ntfy', 'fcm', 'apns'].includes(b?.method) ? b.method : 'ntfy';
         const endpoint = typeof b?.endpoint === 'string' ? b.endpoint.trim() : '';
+        const token = typeof b?.token === 'string' ? b.token.trim().slice(0, 512) : '';
+        const gateway = typeof b?.gateway === 'string' ? b.gateway.trim().slice(0, 2048) : '';
         const k = pushKey(me, deviceId);
-        if (!endpoint) { // пустой endpoint = отписка (дистрибьютор отключён)
+        if (!endpoint && !token) { // пусто (ни endpoint, ни token) = отписка (дистрибьютор/пуш отключён)
           if (pushEndpoints.delete(k)) savePushEndpoints();
           return json(200, { ok: true, registered: false });
         }
-        let u; try { u = new URL(endpoint); } catch { return json(400, { error: 'Некорректный endpoint' }); }
-        if (u.protocol !== 'https:') return json(400, { error: 'endpoint должен быть https' });
-        if (endpoint.length > 2048) return json(400, { error: 'endpoint слишком длинный' });
-        pushEndpoints.set(k, { endpoint, ts: Date.now() });
+        if (method === 'ntfy') {
+          let u; try { u = new URL(endpoint); } catch { return json(400, { error: 'Некорректный endpoint' }); }
+          if (u.protocol !== 'https:') return json(400, { error: 'endpoint должен быть https' });
+          if (endpoint.length > 2048) return json(400, { error: 'endpoint слишком длинный' });
+          pushEndpoints.set(k, { method, endpoint, ts: Date.now() });
+        } else {
+          if (!token) return json(400, { error: 'Нужен token для ' + method });
+          if (gateway) { let g; try { g = new URL(gateway); } catch { return json(400, { error: 'Некорректный gateway' }); } if (g.protocol !== 'https:') return json(400, { error: 'gateway должен быть https' }); }
+          pushEndpoints.set(k, { method, token, gateway: gateway || '', ts: Date.now() });
+        }
         savePushEndpoints();
-        return json(200, { ok: true, registered: true });
+        return json(200, { ok: true, registered: true, method });
       }
       // B3: включить/обновить восстановление по фразе (копия личности + аутентификатор фразы).
       if (req.method === 'POST' && P === '/_prizrak/client/v1/seed-backup') {

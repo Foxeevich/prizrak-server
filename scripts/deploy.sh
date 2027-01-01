@@ -59,9 +59,9 @@ MIRRORS=(
 # сбрасывать («kex_exchange_identification: Connection reset by peer», 21.09.2026). Мастер-соединение
 # живёт 2 минуты после последнего использования, повторный запуск скрипта его переиспользует.
 mkdir -p ~/.ssh/cm && chmod 700 ~/.ssh/cm
-SSH_OPTS="-o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm/%r@%h:%p -o ControlPersist=120 -o ServerAliveInterval=15"
+SSH_OPTS="-o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm/%r@%h:%p -o ControlPersist=120 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o TCPKeepAlive=yes"
 # -i: одна строка на каждый реально отправленный файл — видно, что уехало, остальное молчит.
-RS=(rsync -az -i $DRY -e "ssh $SSH_OPTS")
+RS=(rsync -az --partial --timeout=120 -i $DRY -e "ssh $SSH_OPTS")
 # Обрыв rsync НЕ должен выглядеть как успех: 19.09.2026 заливка на ru оборвалась молча — пакеты
 # 2.1.101 доехали, а манифест нет, и российские десктопы считали 2.1.100 последней. Поэтому код
 # возврата rsync проверяем явно и при ошибке останавливаемся с понятным сообщением.

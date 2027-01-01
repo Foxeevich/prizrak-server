@@ -67,6 +67,19 @@ export function loadConfig() {
     // Опциональные ЗАПАСНЫЕ адреса relay (клиент пробует их после авто-адреса): другие
     // HTTPS-порты Cloudflare (2053/2083/2087/2096/8443), чужой публичный relay, stealth://host:8810.
     relayUrls: (() => { try { return process.env.PRIZRAK_RELAY_URLS ? JSON.parse(process.env.PRIZRAK_RELAY_URLS) : (Array.isArray(file.relayUrls) ? file.relayUrls : null); } catch { return Array.isArray(file.relayUrls) ? file.relayUrls : null; } })(),
+    // Пуш-релей (контентлесс wake через FCM/APNs). Локальный сервис на узле (127.0.0.1:8097),
+    // держит ключ Firebase. Пусто → fcm/apns-пуши не шлются (только Tier 0/1). Содержимого в пуше нет.
+    push: (() => {
+      const f = (file && file.push) || {};
+      return {
+        // Свой ключ Firebase на этой ноде → сервер шлёт FCM САМ (встроено, без релей-процесса).
+        // Путь к service-account.json ИЛИ сам json (строка/объект). Пусто → откат на центральный релей.
+        sa: process.env.PRIZRAK_PUSH_SA || f.sa || null,
+        // Центральный релей (для нод БЕЗ своего ключа): контентлесс пинг уходит туда.
+        relay: process.env.PRIZRAK_PUSH_RELAY || f.relay || 'https://prizrak.im/_prizrak/federation/v1/push-wake',
+        relaySecret: process.env.PRIZRAK_PUSH_RELAY_SECRET || f.relaySecret || '',
+      };
+    })(),
     // Базовый сайт для ссылок-приглашений (страница-заглушка, ведёт в приложение).
     // Автомиграция: старый дефолт prizrak.paymoney.online, записанный в конфиг при init,
     // прозрачно подменяется на новый prizrak.im (кто задал СВОЙ адрес — не трогаем).
